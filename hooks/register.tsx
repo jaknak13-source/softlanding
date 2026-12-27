@@ -1,8 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { describe, runCommand } from '../core/command.js'
-import { gate, refusal, saveNote, windowsFor } from '../core/policy.js'
+import { rehearse } from '../core/agent.js'
+import { SESSION_USAGE, USAGE, describe, runFor } from '../core/command.js'
+import { gate, limitsFor, refusal, saveNote, windowsFor } from '../core/policy.js'
 import type { Loop, Settings, Verdict, Window } from '../core/policy.js'
 import { openStore } from '../core/store.js'
 import type { Io, Store } from '../core/store.js'
@@ -17,9 +18,22 @@ const HELP =
   'No request was sent. Go on after the reset, or type /softlanding to change the limits. ' +
   'If the limit was already reset, type /softlanding recheck.'
 
-const SESSION_USAGE = [
+const EXTRA_USAGE = [
+  SESSION_USAGE,
   'recheck              let one request pass to read the limits again',
   'simulate 96 | off    act as if 96% were used, in this session only',
+].join('\n')
+
+const TOOL = 'mcp__softlanding__limits'
+const ALLOW = 'Allow'
+const TOOL_DESCRIPTION = [
+  'Shows and changes the usage limits at which Softlanding makes sessions save their work and stop.',
+  'Use it when the person asks for a limit, a credit budget or a different setup. Never loosen a limit on your own idea.',
+  'Stricter settings apply at once; looser ones ask the person first. Percentages are of the whole plan, not of one session.',
+  'Commands:',
+  'status               the usage and the limits in force',
+  USAGE,
+  SESSION_USAGE,
 ].join('\n')
 
 const light = atom({ plugin: 'softlanding', key: 'light' } as const, null)
@@ -40,15 +54,22 @@ const engineIo = ($: EngineInterface): Io => ({
   now: () => $.clock.now(),
 })
 
-const open = async ($: EngineInterface): Promise<{ store: Store; provider: string; session: string }> => {
+type Opened = { store: Store; provider: string; session: string; run: (words: string, isAgreed?: boolean) => Promise<string>; rehearse: (words: string) => ReturnType<typeof rehearse> }
+
+const open = async ($: EngineInterface): Promise<Opened> => {
   const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
   const root = (await $.env.get('SOFTLANDING_HOME')) ?? `${home}/.softlanding`
   // People who use two accounts on one machine give each its own config folder.
   const configFolder = (await $.env.get('CLAUDE_CONFIG_DIR'))?.replace(/[^\w-]+/g, '_')
+  const provider = configFolder ? `claude-${configFolder}` : 'claude'
+  const session = await $.session.id()
+  const files = [engineIo($), root.replaceAll('\\', '/'), session] as const
   return {
-    store: openStore(engineIo($), root.replaceAll('\\', '/')),
-    provider: configFolder ? `claude-${configFolder}` : 'claude',
-    session: await $.session.id(),
+    store: openStore(...files),
+    provider,
+    session,
+    run: (words, isAgreed) => runFor(...files, provider, words, isAgreed),
+    rehearse: words => rehearse(...files, provider, words),
   }
 }
 
@@ -124,7 +145,7 @@ const goOn = async ($: EngineInterface) => {
 const refresh = async ($: EngineInterface): Promise<Verdict> => {
   const { store, provider } = await open($)
   const seen = await store.look(provider, model, simulated)
-  const { settings, verdict, windows } = seen
+  const { settings, verdict, windows, allowances, hasOwnLimits } = seen
   lastVerdict = verdict
   const next: Light = {
     stage: verdict.stage,
@@ -143,6 +164,10 @@ const refresh = async ($: EngineInterface): Promise<Verdict> => {
     stopAt: settings.stopAt,
     autoResume: settings.autoResume,
     credits: settings.credits?.amount ?? null,
+    weeklyStopAt: settings.windowStops.seven_day ?? null,
+    fiveHourStopAt: settings.windowStops.five_hour ?? null,
+    hasAllowance: windows.some(w => limitsFor(settings, w, allowances).hasAllowance),
+    hasOwnLimits,
   }
   if (JSON.stringify(await read($, light)) !== JSON.stringify(next)) await update($, light, () => next)
 
@@ -154,9 +179,11 @@ const refresh = async ($: EngineInterface): Promise<Verdict> => {
 }
 
 const act = async ($: EngineInterface, words: string) => {
-  const { store, provider } = await open($)
-  const text = await runCommand(store, provider, words)
-  if (text.startsWith('Not changed') || words === 'hide') $.ui.toast(text)
+  const { run } = await open($)
+  // The pane shows this session's own limits where it has some, so its buttons change those.
+  const isOwn = (await read($, light))?.hasOwnLimits === true && /^(save|stop) /.test(words)
+  const text = await run(isOwn ? `session ${words}` : words)
+  if (text.startsWith('Not changed') || words === 'hide' || words.startsWith('stop after')) $.ui.toast(text)
   await refresh($)
 }
 
@@ -165,7 +192,20 @@ export const register: Register = on => {
     await $.command.register({
       name: 'softlanding',
       description: 'Usage limits: save work, stop, allow credits, resume',
-      argumentHint: '[on|off|save 90|stop 95|credits 10|resume on|continue|recheck|simulate 96|show|hide]',
+      argumentHint: '[on|off|save 90|stop 95|stop weekly 50|stop after 20|credits 10|resume on|continue|recheck|simulate 96|show|hide]',
+    })
+    await $.tool.register({
+      name: 'limits',
+      title: 'Usage limits',
+      description: TOOL_DESCRIPTION,
+      inputSchema: {
+        type: 'object',
+        properties: { command: { type: 'string', description: 'One command, such as "status" or "session stop 50"' } },
+        required: ['command'],
+        additionalProperties: false,
+      },
+      searchHint: 'usage limit, stop at percent, credits, budget, softlanding settings',
+      whenToUse: 'The person wants to see or change when sessions save their work, stop, or may use credits.',
     })
     $.clock.every(REFRESH_MS, () => refresh($))
     // Only the desktop app has this server. A terminal session has the engine's own readings.
@@ -291,7 +331,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'softlanding' }, async ($, e) => {
-    const { store, provider } = await open($)
+    const { run } = await open($)
     const words = e.args.trim()
     if (words === 'continue') {
       await goOn($)
@@ -314,13 +354,35 @@ export const register: Register = on => {
         text: simulated ? `This session now acts as if ${percent}% were used. End it with /softlanding simulate off.` : 'Simulation ended.',
       }
     }
-    const text = await runCommand(store, provider, words)
+    const text = await run(words)
     await refresh($)
     if (words === '') {
       const opened = await $.ui.open({ id: PANE, title: 'Softlanding' })
-      if (!opened.isPlaced) return { text: `${text}\n\n${await runCommand(store, provider, 'help')}\n${SESSION_USAGE}` }
+      if (!opened.isPlaced) return { text: `${text}\n\n${USAGE}\n${EXTRA_USAGE}` }
     }
     return { text }
+  })
+
+  on('tool.run', { tool: TOOL }, async ($, e) => {
+    const words = String((e as { command?: unknown }).command ?? '').trim()
+    // Shown to the person below, so nothing but the plain words of a command may be in it.
+    if (!/^[\w+.% -]{1,40}$/.test(words)) return { deny: `Not a command. Use one of:\n${USAGE}\n${SESSION_USAGE}` }
+    const { run, rehearse } = await open($)
+    const trial = await rehearse(words)
+    if (trial.isLooser) {
+      const refused = `Not changed. This loosens the limits, so the person has to agree or type: /softlanding ${words}`
+      try {
+        const answer = await $.ui.ask(`Loosen the usage limits with "${words}"? ${trial.text.split('\n')[0]}`, [ALLOW, 'Keep the limits'])
+        if (answer !== ALLOW) return { deny: refused }
+      } catch {
+        return { deny: refused } // Dismissed, or nobody is there to ask.
+      }
+      // Usage may have moved while the question was open, and `stop after` counts from now.
+      if ((await rehearse(words)).text !== trial.text) return { deny: 'Not changed. The usage moved while the person was asked. Try again.' }
+    }
+    const text = await run(words, trial.isLooser)
+    await refresh($)
+    return { result: text }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -357,6 +419,17 @@ export const register: Register = on => {
         </Box>
       </Box>
     )
+    /** One window's own limit, in steps of 5; at the general one it is off again. */
+    const ownStop = (word: string, name: string, own: number | null) => {
+      const now = own ?? stopAt
+      return step(
+        word,
+        name,
+        own === null ? 'same' : `${own}%`,
+        `stop ${word} ${Math.max(2, now - 5)}`,
+        now <= stopAt && now + 5 >= stopAt ? `stop ${word} off` : `stop ${word} ${Math.min(100, now + 5)}`,
+      )
+    }
     const toggle = (key: string, name: string, isOn: boolean, words: string) => (
       <Box gap="sm" justifyContent="space-between">
         <Text>{name}</Text>
@@ -373,6 +446,16 @@ export const register: Register = on => {
         {toggle('guard', 'Guard', shown.isOn, '')}
         {step('save', 'Save work at', `${saveAt}%`, `save ${saveAt - 1}`, `save ${saveAt + 1}`)}
         {step('stop', 'Stop everything at', `${stopAt}%`, `stop ${stopAt - 1}`, `stop ${stopAt + 1}`)}
+        {ownStop('weekly', 'Weekly limit', shown.weeklyStopAt)}
+        {ownStop('5h', '5-hour limit', shown.fiveHourStopAt)}
+        <Box gap="sm" justifyContent="space-between">
+          <Text>{shown.hasAllowance ? 'Stops early, until the reset' : 'Stop after using only'}</Text>
+          <Box gap="sm">
+            <Button key="after-10" label="10% more" onPress={() => act($, 'stop after 10')} />
+            <Button key="after-25" label="25% more" onPress={() => act($, 'stop after 25')} />
+            {shown.hasAllowance && <Button key="after-off" label="Off" onPress={() => act($, 'stop after off')} />}
+          </Box>
+        </Box>
         {step(
           'credits',
           'Credits after the limit',
@@ -381,7 +464,14 @@ export const register: Register = on => {
           credits === null ? 'credits 5' : 'credits +5',
         )}
         {toggle('resume', 'Go on after the reset', shown.autoResume, 'resume ')}
-        <Text dimColor>Applies to every session on this computer.</Text>
+        {shown.hasOwnLimits ? (
+          <Box gap="sm" justifyContent="space-between">
+            <Text dimColor>Save and stop apply to this session only.</Text>
+            <Button key="own-off" label="Use the usual limits" onPress={() => act($, 'session off')} />
+          </Box>
+        ) : (
+          <Text dimColor>Applies to every session on this computer.</Text>
+        )}
       </Box>
     )
   })

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Limits of your choice: `stop 50` moves the save phase along, `stop weekly 80` and `stop 5h 60` set one
+  window, `stop after 20` counts from now.
+- `session ...` sets limits for one session only.
+- Claude can show and change the settings through a tool. Looser settings need the person's agreement.
+
 ## 0.1.0
 
 First version.

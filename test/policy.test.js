@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { DEFAULTS, SAVE_STEPS, creditsUsed, gate, judge, mergeWindows, parseSettings, windowsFor } from '../core/policy.js'
+import { DEFAULTS, SAVE_STEPS, creditsUsed, gate, judge, limitsFor, mergeWindows, parseSettings, windowsFor } from '../core/policy.js'
 
 const NOW = Date.parse('2030-01-01T00:00:00Z')
 const LATER = '2030-01-01T03:00:00Z'
@@ -119,4 +119,38 @@ test('merge: undated readings of two sessions keep the higher value although one
   const undated = (age, percentUsed) => ({ updatedAt: NOW - age, windows: [{ kind: 'spend', percentUsed }] })
   assert.equal(mergeWindows([undated(90_000, 96), undated(0, 94)], NOW)[0].percentUsed, 96)
   assert.equal(mergeWindows([undated(400_000, 96), undated(0, 4)], NOW)[0].percentUsed, 4)
+})
+
+test('a limit of its own for one window leaves the other window alone', () => {
+  const settings = { ...DEFAULTS, windowStops: { seven_day: 50 } }
+  const stages = (session, week) => judge(settings, [five(session), { kind: 'seven_day', percentUsed: week }], none).stage
+  assert.deepEqual([stages(80, 44), stages(80, 45), stages(10, 50), stages(95, 10)], ['ok', 'save', 'stop', 'stop'])
+})
+
+test('an allowance ends with the reset of its window and never raises a limit', () => {
+  const allowance = [{ five_hour: { stopAt: 35, points: 20, resetsAt: LATER } }]
+  const pick = ({ saveAt, stopAt }) => ({ saveAt, stopAt })
+  const at = (percentUsed, resetsAt = LATER) => pick(limitsFor(DEFAULTS, { kind: 'five_hour', percentUsed, resetsAt }, allowance))
+  assert.deepEqual(at(15), { saveAt: 30, stopAt: 35 })
+  assert.deepEqual(at(15, '2030-01-01T08:00:00Z'), { saveAt: 90, stopAt: 95 })
+  assert.deepEqual(pick(limitsFor(DEFAULTS, five(90), [{ five_hour: { stopAt: 110, points: 20, resetsAt: LATER } }])), { saveAt: 90, stopAt: 95 })
+})
+
+test('a small allowance still leaves some room before the save phase', () => {
+  const limits = limitsFor(DEFAULTS, five(40), [{ five_hour: { stopAt: 44, points: 4, resetsAt: LATER } }])
+  assert.deepEqual([limits.saveAt, limits.stopAt], [42, 44])
+})
+
+test('credits lift the general limit, not a lower one set for one window', () => {
+  const settings = { ...DEFAULTS, credits: { amount: 10, spentAtStart: 0, setAt: 0 }, windowStops: { seven_day: 50 } }
+  assert.equal(judge(settings, [five(100)], none).stage, 'ok')
+  assert.equal(judge(settings, [five(100), { kind: 'seven_day', percentUsed: 50 }], none).stage, 'stop')
+})
+
+test('credits do not lift a limit of its own when the general stop is lowered below it', () => {
+  const credits = { amount: 10, spentAtStart: 0, setAt: 0 }
+  const settings = { ...DEFAULTS, credits, saveAt: 65, stopAt: 70, windowStops: { seven_day: 80 } }
+  assert.equal(judge(settings, [{ kind: 'seven_day', percentUsed: 85 }], none).stage, 'stop')
+  const allowance = [{ five_hour: { stopAt: 40, points: 20, resetsAt: LATER } }]
+  assert.equal(judge({ ...DEFAULTS, credits, saveAt: 25, stopAt: 30 }, [five(41)], none, allowance).stage, 'stop')
 })

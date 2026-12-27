@@ -12,8 +12,10 @@ export declare const parse: (text: string) => any;
 /**
  * @param {Io} io
  * @param {string} root
+ * @param {string} [session] sees and changes the limits of this one session, if it has its own
+ * @param {boolean} [isAgreed] the person wants what is saved here, so it may exceed the shared limits
  */
-export declare const openStore: (io: Io, root: string) => {
+export declare const openStore: (io: Io, root: string, session?: string, isAgreed?: boolean) => {
     look: (provider: string, model?: string, simulated?: import('./policy.js').Window) => Promise<{
         settings: {
             isOn: boolean;
@@ -23,6 +25,8 @@ export declare const openStore: (io: Io, root: string) => {
             isRowHidden: boolean;
             dailyBudgetUsd: number | null;
             skipSaveUntil: Record<string, number>;
+            windowStops: Record<string, number>;
+            allowances: Record<string, Record<string, import("./policy.js").Allowance>>;
             credits: import("./policy.js").CreditBudget | null;
         };
         windows: import("./policy.js").Window[];
@@ -31,6 +35,8 @@ export declare const openStore: (io: Io, root: string) => {
             estimate: any;
         };
         isSaveSkipped: boolean;
+        allowances: Record<string, import("./policy.js").Allowance>[];
+        hasOwnLimits: boolean;
         verdict: import("./policy.js").Verdict;
     }>;
     loadSettings: () => Promise<import("./policy.js").Settings>;
@@ -43,7 +49,11 @@ export declare const openStore: (io: Io, root: string) => {
         credits: import("./policy.js").CreditBudget | null;
         dailyBudgetUsd: number | null;
         skipSaveUntil: Record<string, number>;
+        windowStops: Record<string, number>;
+        allowances: Record<string, Record<string, import("./policy.js").Allowance>>;
     }>;
+    /** Back to the limits every session has. */
+    dropOwnLimits: () => Promise<void>;
     /** @param {string} provider @param {string} source @param {Omit<Reading, 'updatedAt'> & { updatedAt?: number }} reading */
     report: (provider: string, source: string, reading: Omit<Reading, 'updatedAt'> & {
         updatedAt?: number;
@@ -52,8 +62,8 @@ export declare const openStore: (io: Io, root: string) => {
     tidy: (provider: string) => Promise<void>;
     /** Milliseconds since a source last reported. @param {string} provider @param {string} source */
     ageOf: (provider: string, source: string) => Promise<number>;
-    /** Adds to what this session spent past the plan limit. @param {string} session @param {number} usd */
-    addEstimate: (session: string, usd: number) => Promise<void>;
+    /** Adds to what this session spent past the plan limit. @param {string} id @param {number} usd */
+    addEstimate: (id: string, usd: number) => Promise<void>;
     /** Starts a new budget from zero. @param {number | null} amount null forbids credits again @param {string} provider */
     setCredits: (amount: number | null, provider: string) => Promise<{
         isOn: boolean;
@@ -64,9 +74,11 @@ export declare const openStore: (io: Io, root: string) => {
         credits: import("./policy.js").CreditBudget | null;
         dailyBudgetUsd: number | null;
         skipSaveUntil: Record<string, number>;
+        windowStops: Record<string, number>;
+        allowances: Record<string, Record<string, import("./policy.js").Allowance>>;
     }>;
-    /** @param {string} session @param {string} text */
-    saveHandoff: (session: string, text: string) => Promise<string>;
+    /** @param {string} id @param {string} text */
+    saveHandoff: (id: string, text: string) => Promise<string>;
 };
 export type Store = ReturnType<typeof openStore>;
 /** @typedef {ReturnType<typeof openStore>} Store */

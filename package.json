@@ -1,6 +1,6 @@
 {
   "name": "softlanding",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Stops Claude Code, Codex and OpenCode before the usage limit: sessions save their work first, and no usage credits are spent by accident.",
   "type": "module",
   "license": "MIT",

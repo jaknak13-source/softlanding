@@ -83,16 +83,20 @@ if (command === 'codex-hook') {
   )
 } else if (command === 'help' || command === '--help' || command === '-h') {
   console.log(HELP)
-} else if (command === 'continue' && (rest[0] === undefined || rest[0] === 'off')) {
-  // Whichever harness told the person to run this, its save phase is the one meant.
+} else if ((command === 'continue' && (rest[0] === undefined || rest[0] === 'off')) || (command === 'stop' && rest[0] === 'after')) {
+  // These depend on the usage of each harness, and the person did not say which one.
   let isChanged = false
+  let refusal = ''
   for (const name of await providers()) {
     const text = await runCommand(store, name, [command, ...rest].join(' '))
-    if (text.startsWith('Not changed')) continue
+    if (text.startsWith('Not changed')) {
+      refusal = text
+      continue
+    }
     isChanged = true
     console.log(`${name}: ${text}`)
   }
-  if (!isChanged) console.log('Not changed. No session is in the save phase.')
+  if (!isChanged) console.log(refusal)
   process.exitCode = isChanged ? 0 : 1
 } else {
   const claude = (await providers()).find(name => name.startsWith('claude')) ?? 'claude'

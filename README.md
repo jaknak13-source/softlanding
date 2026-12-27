@@ -11,7 +11,9 @@ them time to write down where they are, then stops all of them.
 
 - **Saves first.** Each session finishes its current edit and writes a handoff to continue from.
 - **Stops everything.** Main conversations, subagents, loops, background wakeups and compaction.
+- **Your limits.** Stop at 50%, at 80% of the week, or after using 20% more. For all sessions or only one.
 - **Your budget.** No credits by default, or for example 10 and not more.
+- **Just say it.** "Stop this session at 60%" is enough; Claude sets it up.
 - **All sessions together.** One busy session warns the others.
 - **Private.** No account login is read, no telemetry is sent, no background service runs.
 
@@ -69,7 +71,10 @@ Type `/softlanding` for the settings pane, or use words. They apply to every ses
 | --- | --- |
 | `/softlanding off` / `on` | switches the guard |
 | `/softlanding save 85` | when to save |
-| `/softlanding stop 97` | when to stop |
+| `/softlanding stop 50` | when to stop; the save phase moves along and starts at 45% |
+| `/softlanding stop weekly 80` / `stop 5h 60` | a limit of its own for one window, `off` removes it |
+| `/softlanding stop after 20` | stops once 20% more of the plan is used, until the reset; `off` removes it |
+| `/softlanding session stop 60` | any of these for this session only; `session off` ends it |
 | `/softlanding credits 10` | allows 10 more in usage credits after the limit, then stops |
 | `/softlanding credits +5` | raises the budget, what is used still counts |
 | `/softlanding credits off` | no credits (default) |
@@ -81,11 +86,27 @@ Type `/softlanding` for the settings pane, or use words. They apply to every ses
 | `/softlanding hide` / `show` | the row; it returns by itself when the guard acts |
 
 The save and stop percentages apply to the credit amount too: with `credits 10`, work is saved at 9
-and stopped at 9.50. When the budget is used up, the plan limits apply again.
+and stopped at 9.50. When the budget is used up, the plan limits apply again. A budget lets sessions
+pass the general stop, but not a limit set with `stop weekly`, `stop 5h` or `stop after`.
 
 Outside Claude Code, `softlanding` stands for `node ~/.softlanding-src/cli/softlanding.js`. There
 `continue` lifts the save phase for all sessions until the next reset, at most a day, and `continue off` brings it back.
-`recheck` and `simulate` exist only in Claude Code.
+`recheck`, `simulate` and `session` exist only in Claude Code.
+
+### Let Claude set it up
+
+Claude can read and change these settings itself, so you can just ask: *"Stop this session at 60%"*, *"Save
+some of my week: stop everything at 80% weekly"* or *"Use at most 20% more today"*.
+
+Stricter settings apply at once. Anything looser, such as a higher stop, credits or switching the guard
+off, asks you first, even in modes that skip permission questions. Without anyone to answer, as in
+`claude -p`, it is refused. This protects against mistakes and against instructions hidden in a file, but
+a program running under your account can still edit `~/.softlanding` directly.
+
+A session limit you type or agree to counts even above the general one. One that Claude sets alone can only
+make its session stop earlier.
+
+Percentages are always of your whole plan. Claude Code does not report how much of it one session used.
 
 ## Common questions
 
@@ -156,6 +177,9 @@ Gemini CLI and Cursor have no adapter yet, because their hooks do not report pla
 - **A running answer is not cut off.** The check happens before each request. The gap between 95%
   and 100% is there for answers already on their way. Many large sessions at once may need a wider
   gap: `/softlanding stop 90`.
+- **Compaction can slip through.** Claude Code has a security layer of its own that is active in some
+  sessions and may skip a plugin's say in compaction. We saw this in the desktop app. Such a session can
+  still send one summary request after the stop.
 - **Usage elsewhere** (claude.ai, another computer) is seen when Claude Code gets its next answer. In
   the desktop app it is read every minute.
 - **Per-model weekly limits** are only visible in the desktop app. They stop only sessions on that model.
@@ -164,7 +188,7 @@ Gemini CLI and Cursor have no adapter yet, because their hooks do not report pla
 - **If the guard itself fails**, a session that was stopped stays stopped, and any other goes on with a
   warning. The only full guarantee against charges is turning usage credits off in your account.
 - **Tested** on macOS with Claude Code 2.1.354, Codex 0.180.0 and OpenCode 1.19.6 against a local fake
-  model that never stops by itself. Windows and Linux have not been tried by hand yet.
+  model that never stops by itself. A real limit, a real reset and real credit billing are not tested yet. Windows and Linux have not been tried by hand yet.
 
 ## What it reads, writes and runs
 

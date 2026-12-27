@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 
 import { editCodexHooks, readingIn } from '../cli/codex.js'
 import { nodeIo } from '../cli/node-io.js'
+import { rehearse } from '../core/agent.js'
+import { runFor } from '../core/command.js'
 import { openStore } from '../core/store.js'
 
 const CLI = fileURLToPath(new URL('../cli/softlanding.js', import.meta.url))
@@ -258,4 +260,155 @@ test('codex: the refusal goes out even when nothing can be written', () => {
 
 test('report explains input that is not JSON', () => {
   for (const input of ['null', 'hi', '']) cli(fresh(), ['report', 'x'], input, { stderr: /^Expected/ })
+})
+
+const settingsIn = home => JSON.parse(readFileSync(join(home, 'settings.json'), 'utf8'))
+const reportFive = (home, provider, percentUsed) =>
+  cli(home, ['report', provider], JSON.stringify({ windows: [{ kind: 'five_hour', percentUsed, resetsAt: '2090-01-01T00:00:00Z' }] }))
+
+test('stop moves save along and back', () => {
+  const home = fresh()
+  const limits = () => [settingsIn(home).saveAt, settingsIn(home).stopAt]
+  assert.equal(cli(home, ['stop', '50']).status, 0)
+  assert.deepEqual(limits(), [45, 50])
+  cli(home, ['stop', '95'])
+  assert.deepEqual(limits(), [90, 95])
+})
+
+test('stop weekly and stop 5h: set, refused and removed', () => {
+  const home = fresh()
+  assert.equal(cli(home, ['stop', 'weekly', '50%']).status, 0)
+  assert.equal(cli(home, ['stop', '5h', '70']).status, 0)
+  assert.deepEqual(settingsIn(home).windowStops, { seven_day: 50, five_hour: 70 })
+  for (const wrong of ['', '101', 'half', '1']) assert.equal(cli(home, ['stop', 'weekly', wrong]).status, 1)
+  cli(home, ['stop', 'weekly', 'off'])
+  assert.deepEqual(settingsIn(home).windowStops, { five_hour: 70 })
+})
+
+test('stop after counts from the usage of each harness', () => {
+  const home = fresh()
+  assert.equal(cli(home, ['stop', 'after', '20']).status, 1)
+  reportFive(home, 'claude', 15)
+  reportFive(home, 'codex', 60)
+  const { stdout, status } = cli(home, ['stop', 'after', '20'])
+  assert.equal(status, 0)
+  assert.match(stdout, /claude: Stops at 5-hour 35%/)
+  for (const [provider, percent, code] of [['claude', 24, 0], ['claude', 31, 10], ['claude', 35, 20], ['codex', 70, 0], ['codex', 80, 20]]) {
+    reportFive(home, provider, percent)
+    assert.equal(cli(home, ['check', provider]).status, code, `${provider} ${percent}`)
+  }
+  cli(home, ['stop', 'after', 'off'])
+  assert.equal(cli(home, ['check', 'claude']).status, 0)
+})
+
+test('limits of one session change nothing for the others and end with session off', async () => {
+  const home = fresh()
+  const run = (session, words) => runFor(nodeIo, home, session, 'claude', words)
+  const stage = async session => (await openStore(nodeIo, home, session).look('claude')).verdict.stage
+  reportFive(home, 'claude', 60)
+  assert.match(await run('a', 'session stop 50'), /^This session only/)
+  assert.deepEqual([await stage('a'), await stage('b')], ['stop', 'ok'])
+  assert.doesNotMatch(await run('b', 'stop 40'), /own limits/)
+  assert.match(await run('a', 'stop 40'), /also has its own limits/)
+  assert.deepEqual([await stage('a'), await stage('b')], ['stop', 'stop'])
+  await run('a', 'session stop 90')
+  assert.deepEqual([await stage('a'), await stage('b')], ['ok', 'stop'])
+  await run('a', 'session off')
+  assert.equal(await stage('a'), 'stop')
+  assert.match(await run('a', 'session credits 50'), /^Not changed/)
+})
+
+test('what an agent may do alone: only what makes limits stricter', async () => {
+  const cases = [
+    ['', 'stop 50', false], ['', 'stop 99', true], ['', 'save 93', true], ['', 'save 80', false], ['', 'status', false],
+    ['', 'stop weekly 50', false], ['', 'stop weekly 99', true], ['stop weekly 50', 'stop weekly off', true],
+    ['', 'stop after 20', false], ['stop after 20', 'stop after 40', true], ['stop after 20', 'stop after off', true],
+    ['', 'session stop 50', false], ['', 'session stop 99', true], ['session stop 50', 'session off', true],
+    ['', 'credits 5', true], ['credits 5', 'credits 5', true], ['credits 5', 'credits +1', true], ['credits 5', 'credits -1', false],
+    ['credits 5', 'credits off', false], ['', 'off', true], ['off', 'on', false], ['', 'resume on', true], ['resume on', 'resume off', false],
+    ['budget 5', 'budget 6', true], ['budget 5', 'budget off', true], ['', 'budget 5', false], ['budget 5', 'budget 4', false],
+  ]
+  for (const [before, words, isLooser] of cases) {
+    const home = fresh()
+    reportFive(home, 'claude', 10)
+    if (before !== '') await runFor(nodeIo, home, 's', 'claude', before)
+    const files = () => readdirSync(home, { recursive: true }).filter(f => f.endsWith('.json')).map(f => readFileSync(join(home, f), 'utf8'))
+    const untouched = files()
+    assert.equal((await rehearse(nodeIo, home, 's', 'claude', words)).isLooser, isLooser, `${before} then ${words}`)
+    assert.deepEqual(files(), untouched, `${words} changed a file`)
+  }
+})
+
+test('an agent cannot skip the save phase alone', async () => {
+  const home = fresh()
+  reportFive(home, 'claude', 91)
+  assert.equal((await rehearse(nodeIo, home, 's', 'claude', 'continue')).isLooser, true)
+})
+
+const GRID = [5, 20, 35, 50, 65, 80, 92, 97, 100]
+const RANK = { ok: 0, save: 1, stop: 2 }
+
+test('whatever an agent runs alone never lets any session go further, credits or not', async () => {
+  const person = ['credits 10', 'credits off', 'stop weekly 80', 'stop weekly 60', 'stop 5h 40', 'stop after 20', 'stop 70', 'stop 99', 'session stop 98', 'session stop 50', 'save 60', 'resume on']
+  const agent = [...person, 'stop 30', 'stop 80', 'stop 95', 'stop after 5', 'session stop 5', 'session stop after 10', 'session off', 'stop weekly off', 'stop after off', 'credits -5', 'save 10', 'off', 'continue']
+  let seed = 7
+  const pick = list => list[(seed = (seed * 48271) % 2147483647) % list.length]
+  for (let round = 0; round < 40; round++) {
+    /** A disk in memory: 40 rounds on the real one take a minute. */
+    const files = new Map()
+    const io = {
+      read: async path => files.get(path) ?? null,
+      write: async (path, text) => void files.set(path, text),
+      list: async folder => [...files.keys()].filter(f => f.startsWith(`${folder}/`)).map(f => f.slice(folder.length + 1)),
+      remove: async path => void files.delete(path),
+      now: async () => Date.now(),
+    }
+    const use = (five_hour, seven_day) =>
+      openStore(io, '').report('claude', 'x', { windows: Object.entries({ five_hour, seven_day }).map(([kind, percentUsed]) => ({ kind, percentUsed, resetsAt: '2090-01-01T00:00:00Z' })) })
+    const stages = async () => {
+      const seen = []
+      for (const [a, b] of GRID.flatMap(p => [[p, 5], [5, p]])) {
+        await use(a, b)
+        for (const session of [undefined, 's', 'other']) seen.push(RANK[(await openStore(io, '', session).look('claude')).verdict.stage])
+      }
+      await use(12, 12)
+      return seen
+    }
+    await use(12, 12)
+    const done = []
+    for (let i = 0; i < 4; i++) done.push(pick(person)), await runFor(io, '', 's', 'claude', done.at(-1))
+    for (let i = 0; i < 5; i++) {
+      const words = pick(agent)
+      if ((await rehearse(io, '', 's', 'claude', words)).isLooser) continue
+      const before = await stages()
+      await runFor(io, '', 's', 'claude', words, false)
+      const after = await stages()
+      assert.ok(after.every((stage, k) => stage >= before[k]), `${done.join(', ')} then the agent: ${words}`)
+      done.push(words)
+    }
+  }
+})
+
+test('a session limit an agent set alone does not shield the session from a later stop', async () => {
+  const home = fresh()
+  const stage = async () => (await openStore(nodeIo, home, 's').look('claude')).verdict.stage
+  reportFive(home, 'claude', 60)
+  await runFor(nodeIo, home, 's', 'claude', 'session stop 94', false)
+  assert.equal(await stage(), 'ok')
+  cli(home, ['stop', 'after', '1'])
+  reportFive(home, 'claude', 61)
+  assert.equal(await stage(), 'stop')
+  cli(home, ['stop', 'after', 'off'])
+  cli(home, ['stop', '50'])
+  assert.equal(await stage(), 'stop')
+  await runFor(nodeIo, home, 's', 'claude', 'session stop 94', true)
+  assert.equal(await stage(), 'ok')
+})
+
+test('a word too many changes nothing', () => {
+  const home = fresh()
+  for (const words of ['credits 500 off', 'stop 99 is the stricter one', 'resume on off', 'stop weekly off 50', 'budget off 1']) {
+    assert.equal(cli(home, words.split(' ')).status, 1, words)
+  }
+  assert.throws(() => settingsIn(home))
 })

@@ -7,9 +7,12 @@
  * @typedef {{ updatedAt: number, windows: Window[], spend?: Spend }} Reading
  * @typedef {{ amount: number, spentAtStart: number | null, setAt: number }} CreditBudget
  * @typedef {{ isOn: boolean, saveAt: number, stopAt: number, autoResume: boolean, isRowHidden: boolean,
- *   credits: CreditBudget | null, dailyBudgetUsd: number | null, skipSaveUntil: Record<string, number> }} Settings
+ *   credits: CreditBudget | null, dailyBudgetUsd: number | null, skipSaveUntil: Record<string, number>,
+ *   windowStops: Record<string, number>, allowances: Record<string, Record<string, Allowance>> }} Settings
+ * @typedef {{ stopAt: number, points: number, resetsAt?: string }} Allowance
  * @typedef {'ok' | 'save' | 'stop'} Stage
- * @typedef {{ stage: Stage, cause: string, percentUsed: number, resetsAt?: string }} Verdict
+ * @typedef {{ stage: Stage, cause: string, percentUsed: number, resetsAt?: string, stopAt?: number }} Verdict
+ *   `stopAt` is set where a limit made for this window decided
  * @typedef {{ turnId: string, steps: number }} Loop
  */
 
@@ -23,6 +26,8 @@ export const DEFAULTS = {
   credits: null,
   dailyBudgetUsd: null,
   skipSaveUntil: {},
+  windowStops: {},
+  allowances: {},
 }
 
 /** Model requests a conversation may use to save its work once it has been told to. */
@@ -59,6 +64,13 @@ export const parseSettings = text => {
     credits: isAmount(raw.credits?.amount) ? raw.credits : null,
     dailyBudgetUsd: isAmount(raw.dailyBudgetUsd) ? raw.dailyBudgetUsd : null,
     skipSaveUntil: Object.fromEntries(Object.entries(raw.skipSaveUntil ?? {}).filter(([, until]) => isAmount(until))),
+    windowStops: Object.fromEntries(Object.entries(raw.windowStops ?? {}).filter(([, stopAt]) => isPercent(stopAt))),
+    allowances: Object.fromEntries(
+      Object.entries(raw.allowances ?? {}).map(([provider, windows]) => [
+        provider,
+        Object.fromEntries(Object.entries(windows ?? {}).filter(([, a]) => isAmount(a?.stopAt) && isAmount(a?.points))),
+      ]),
+    ),
   }
 }
 
@@ -139,34 +151,105 @@ export const creditsUsed = (budget, spend, estimate) => {
   return Math.max(billed, estimate)
 }
 
+/** @param {string | undefined} a @param {string | undefined} b */
+const isSameReset = (a, b) => {
+  const [first, second] = [Date.parse(a ?? ''), Date.parse(b ?? '')]
+  if (Number.isNaN(first) || Number.isNaN(second)) return Number.isNaN(first) && Number.isNaN(second)
+  return Math.abs(first - second) <= SAME_WINDOW_MS
+}
+
 /**
+ * When one window saves and stops: its own limit or the general one, and at most what `stop after`
+ * still allows. That allowance ends when the window it was given for resets. `isOwn` tells a limit
+ * someone set for this window, which a credit budget does not lift.
  * @param {Settings} settings
- * @param {number} percentUsed
- * @returns {Stage}
+ * @param {Window} window
+ * @param {Record<string, Allowance>[]} [allowances] by window kind; the strictest one counts
  */
-const stageAt = (settings, percentUsed) =>
-  percentUsed >= settings.stopAt ? 'stop' : percentUsed >= settings.saveAt ? 'save' : 'ok'
+export const limitsFor = (settings, window, allowances = []) => {
+  const gap = settings.stopAt - settings.saveAt
+  const ownStop = settings.windowStops[window.kind]
+  const stopAt = ownStop ?? settings.stopAt
+  let limits = { saveAt: Math.max(1, stopAt - gap), stopAt, isOwn: ownStop !== undefined, hasAllowance: false }
+  for (const allowance of allowances.flatMap(byKind => byKind[window.kind] ?? [])) {
+    if (!isSameReset(allowance.resetsAt, window.resetsAt)) continue
+    limits = {
+      saveAt: Math.min(limits.saveAt, allowance.stopAt - Math.min(gap, allowance.points / 2)),
+      stopAt: Math.min(limits.stopAt, allowance.stopAt),
+      isOwn: true,
+      hasAllowance: true,
+    }
+  }
+  return limits
+}
+
+/**
+ * The stricter of two sets of limits, for a session limit nobody agreed to: it may only take away.
+ * @param {Settings} shared
+ * @param {Pick<Settings, 'saveAt' | 'stopAt' | 'windowStops'>} own
+ */
+export const stricter = (shared, own) => {
+  const kinds = [...new Set([...Object.keys(shared.windowStops), ...Object.keys(own.windowStops)])]
+  const stopOf = (/** @type {typeof own} */ limits, /** @type {string} */ kind) => limits.windowStops[kind] ?? limits.stopAt
+  return {
+    saveAt: Math.min(shared.saveAt, own.saveAt),
+    stopAt: Math.min(shared.stopAt, own.stopAt),
+    windowStops: Object.fromEntries(kinds.map(kind => [kind, Math.min(stopOf(shared, kind), stopOf(own, kind))])),
+  }
+}
+
+/** @param {{ saveAt: number, stopAt: number }} limits @param {number} percentUsed @returns {Stage} */
+const stageAt = (limits, percentUsed) =>
+  percentUsed >= limits.stopAt ? 'stop' : percentUsed >= limits.saveAt ? 'save' : 'ok'
+
+const RANK = { ok: 0, save: 1, stop: 2 }
+
+/** @param {Verdict | undefined} a @param {Verdict} b */
+const worse = (a, b) =>
+  a === undefined || RANK[b.stage] > RANK[a.stage] || (b.stage === a.stage && b.percentUsed > a.percentUsed) ? b : a
 
 /**
  * @param {Settings} settings
  * @param {Window[]} windows
  * @param {{ spend?: Spend, estimate: number }} credits
+ * @param {Record<string, Allowance>[]} [allowances]
  * @returns {Verdict}
  */
-export const judge = (settings, windows, credits) => {
-  const highest = windows.reduce(
-    (/** @type {Window | undefined} */ top, w) => (top === undefined || w.percentUsed > top.percentUsed ? w : top),
-    undefined,
-  )
-  if (highest === undefined || !settings.isOn) return { stage: 'ok', cause: 'no limit near', percentUsed: 0 }
-  const plan = {
-    stage: stageAt(settings, highest.percentUsed),
-    cause: windowName(highest.kind),
-    percentUsed: highest.percentUsed,
-    resetsAt: highest.resetsAt,
+export const judge = (settings, windows, credits, allowances) => {
+  /** @type {Verdict} */
+  const none = { stage: 'ok', cause: 'no limit near', percentUsed: 0 }
+  if (!settings.isOn) return none
+  /** @type {Verdict | undefined} */
+  let general
+  /** @type {Verdict | undefined} */
+  let own
+  for (const window of windows) {
+    const limits = limitsFor(settings, window, allowances)
+    const verdict = {
+      stage: stageAt(limits, window.percentUsed),
+      cause: windowName(window.kind),
+      percentUsed: window.percentUsed,
+      resetsAt: window.resetsAt,
+      ...(limits.isOwn ? { stopAt: limits.stopAt } : {}),
+    }
+    if (limits.isOwn) own = worse(own, verdict)
+    else general = worse(general, verdict)
   }
+  const plan = general === undefined ? undefined : withCredits(settings, general, credits)
+  if (own === undefined) return plan ?? none
+  return plan === undefined ? own : worse(plan, own)
+}
+
+/**
+ * A credit budget is permission to pass the general limit, so the budget decides from there on. It
+ * does not lift a limit someone set for one window.
+ * @param {Settings} settings
+ * @param {Verdict} plan
+ * @param {{ spend?: Spend, estimate: number }} credits
+ * @returns {Verdict}
+ */
+const withCredits = (settings, plan, credits) => {
   if (plan.stage === 'ok' || settings.credits === null) return plan
-  // A credit budget is permission to pass the plan limit, so the budget decides from here on.
   const percentUsed =
     (creditsUsed(settings.credits, credits.spend, credits.estimate) / settings.credits.amount) * 100
   const stage = stageAt(settings, percentUsed)
@@ -196,8 +279,8 @@ export const windowName = kind =>
   kind === 'five_hour' ? '5-hour limit' : kind === 'seven_day' ? 'weekly limit' : kind
 
 /** @param {Verdict} verdict */
-const situation = ({ cause, percentUsed, resetsAt }) =>
-  `${cause} at ${Math.floor(percentUsed)}%${resetsAt === undefined ? '' : `, resets ${resetsAt}`}`
+const situation = ({ cause, percentUsed, resetsAt, stopAt }) =>
+  `${cause} at ${Math.floor(percentUsed)}%${stopAt === undefined ? '' : `, set to stop at ${stopAt}%`}${resetsAt === undefined ? '' : `, resets ${resetsAt}`}`
 
 /** @param {Verdict} verdict */
 export const saveNote = verdict =>

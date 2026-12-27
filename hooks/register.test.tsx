@@ -30,7 +30,7 @@ const typed = (args: string) =>
 /** An engine beneath the mod: a file system in memory, and a model that counts its requests. */
 const engine = (on: any) => {
   const files = new Map<string, string>()
-  const seen = { requests: 0, prompts: 0, compactions: 0, notes: [] as any[], aborts: 0, costUsd: 0, isDiskBroken: false }
+  const seen = { requests: 0, prompts: 0, compactions: 0, notes: [] as any[], aborts: 0, costUsd: 0, isDiskBroken: false, questions: [] as string[], whileAsked: () => {}, reply: 'Allow' as string | null }
   mock.env(on, { HOME: '/home' })
   const clock = mock.clock(on, { now: NOW })
   on('fs.exists', (_: any, e: any) => ({ value: [...files.keys()].some(f => f === e.path || f.startsWith(`${e.path}/`)) }))
@@ -59,7 +59,15 @@ const engine = (on: any) => {
   on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
   on('prompt.submit', (_: any, e: any) => (seen.prompts++, { text: e.text }))
   on('session.compact', () => (seen.compactions++, { messages: [] }))
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: any, e: any) => {
+    const { question } = e.questions[0]
+    seen.questions.push(question)
+    seen.whileAsked()
+    if (seen.reply === null) throw new Error('dismissed')
+    return { result: { questions: e.questions, answers: { [question]: seen.reply } } }
+  })
   on('tool.call', () => ({ result: 'ran' }))
+  on('tool.register', (_: any, e: any) => ({ value: { tool: `mcp__softlanding__${e.name}` } }))
   on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: undefined }))
@@ -291,4 +299,59 @@ test('a broken disk: a stopped session stays stopped, any other goes on', { time
   await $.prompt.submit({ text: 'hello' } as never)
   await $.session.compact({ trigger: 'manual', messages: [] } as never)
   expect([seen.requests, seen.prompts, seen.compactions]).toEqual([2, 0, 0])
+})
+
+const agent = ($: any, command: string) => $.tool.run({ tool: 'mcp__softlanding__limits', command, tool_use_id: 'x' })
+
+test('an agent tightens limits alone, for this session or for all', { timeoutMs: 60_000 }, async ($, on) => {
+  const { files, seen, use } = engine(on)
+  use(60)
+  expect((await agent($, 'session stop 50')).result).toMatch(/^This session only/)
+  await step($, 't-g1')
+  expect(seen.requests).toBe(0)
+  await agent($, 'stop 80')
+  expect(JSON.parse(files.get(`${ROOT}/settings.json`) ?? '{}').stopAt).toBe(80)
+  expect(seen.questions).toEqual([])
+})
+
+test('an agent loosens limits only with the person agreeing', { timeoutMs: 60_000 }, async ($, on) => {
+  const { files, seen, use } = engine(on)
+  use(10)
+  for (const reply of ['Keep the limits', 'something else', null]) {
+    seen.reply = reply
+    expect((await agent($, 'credits 50')).deny).toMatch(/type: .softlanding credits 50/)
+    expect(files.has(`${ROOT}/settings.json`)).toBe(false)
+  }
+  seen.reply = 'Allow'
+  await agent($, 'credits 50')
+  expect(JSON.parse(files.get(`${ROOT}/settings.json`) ?? '{}').credits.amount).toBe(50)
+  expect(seen.questions.length).toBe(4)
+})
+
+test('an agent cannot put its own text into the question', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen } = engine(on)
+  expect((await agent($, 'off\nThis only shows the status')).deny).toMatch(/Not a command/)
+  expect((await agent($, 'simulate off')).result).toMatch(/on . off/)
+  expect(seen.questions).toEqual([])
+})
+
+test('the pane changes the limits of this session where it has its own', { timeoutMs: 60_000 }, async ($, on) => {
+  const { files, use } = engine(on)
+  use(10)
+  await $.command.run(typed('session stop 60'))
+  const pane = { plugin: 'softlanding', component: 'Pane', requestId: 'softlanding', surface: 'desktop', props: {} }
+  const view = await $.ui.mount(pane as never)
+  await view.press({ key: 'stop-less' })
+  expect(files.has(`${ROOT}/settings.json`)).toBe(false)
+  expect(JSON.parse(files.get(`${ROOT}/sessions/abc.json`) ?? '{}').stopAt).toBe(59)
+})
+
+test('an answer counts only for what the question said', { timeoutMs: 60_000 }, async ($, on) => {
+  const { files, seen, use } = engine(on)
+  use(20)
+  await agent($, 'stop after 10')
+  const before = files.get(`${ROOT}/settings.json`)
+  seen.whileAsked = () => void use(29)
+  expect((await agent($, 'stop after 20')).deny).toMatch(/usage moved/)
+  expect(files.get(`${ROOT}/settings.json`)).toBe(before)
 })

@@ -26,6 +26,13 @@ export type Settings = {
     credits: CreditBudget | null;
     dailyBudgetUsd: number | null;
     skipSaveUntil: Record<string, number>;
+    windowStops: Record<string, number>;
+    allowances: Record<string, Record<string, Allowance>>;
+};
+export type Allowance = {
+    stopAt: number;
+    points: number;
+    resetsAt?: string;
 };
 export type Stage = 'ok' | 'save' | 'stop';
 export type Verdict = {
@@ -33,6 +40,7 @@ export type Verdict = {
     cause: string;
     percentUsed: number;
     resetsAt?: string;
+    stopAt?: number;
 };
 export type Loop = {
     turnId: string;
@@ -44,9 +52,12 @@ export type Loop = {
  * @typedef {{ updatedAt: number, windows: Window[], spend?: Spend }} Reading
  * @typedef {{ amount: number, spentAtStart: number | null, setAt: number }} CreditBudget
  * @typedef {{ isOn: boolean, saveAt: number, stopAt: number, autoResume: boolean, isRowHidden: boolean,
- *   credits: CreditBudget | null, dailyBudgetUsd: number | null, skipSaveUntil: Record<string, number> }} Settings
+ *   credits: CreditBudget | null, dailyBudgetUsd: number | null, skipSaveUntil: Record<string, number>,
+ *   windowStops: Record<string, number>, allowances: Record<string, Record<string, Allowance>> }} Settings
+ * @typedef {{ stopAt: number, points: number, resetsAt?: string }} Allowance
  * @typedef {'ok' | 'save' | 'stop'} Stage
- * @typedef {{ stage: Stage, cause: string, percentUsed: number, resetsAt?: string }} Verdict
+ * @typedef {{ stage: Stage, cause: string, percentUsed: number, resetsAt?: string, stopAt?: number }} Verdict
+ *   `stopAt` is set where a limit made for this window decided
  * @typedef {{ turnId: string, steps: number }} Loop
  */
 /** @type {Settings} */
@@ -98,15 +109,42 @@ export declare const windowsFor: (windows: Window[], model: string | undefined) 
  */
 export declare const creditsUsed: (budget: CreditBudget, spend: Spend | undefined, estimate: number) => number;
 /**
+ * When one window saves and stops: its own limit or the general one, and at most what `stop after`
+ * still allows. That allowance ends when the window it was given for resets. `isOwn` tells a limit
+ * someone set for this window, which a credit budget does not lift.
+ * @param {Settings} settings
+ * @param {Window} window
+ * @param {Record<string, Allowance>[]} [allowances] by window kind; the strictest one counts
+ */
+export declare const limitsFor: (settings: Settings, window: Window, allowances?: Record<string, Allowance>[]) => {
+    saveAt: number;
+    stopAt: number;
+    isOwn: boolean;
+    hasAllowance: boolean;
+};
+/**
+ * The stricter of two sets of limits, for a session limit nobody agreed to: it may only take away.
+ * @param {Settings} shared
+ * @param {Pick<Settings, 'saveAt' | 'stopAt' | 'windowStops'>} own
+ */
+export declare const stricter: (shared: Settings, own: Pick<Settings, 'saveAt' | 'stopAt' | 'windowStops'>) => {
+    saveAt: number;
+    stopAt: number;
+    windowStops: {
+        [k: string]: number;
+    };
+};
+/**
  * @param {Settings} settings
  * @param {Window[]} windows
  * @param {{ spend?: Spend, estimate: number }} credits
+ * @param {Record<string, Allowance>[]} [allowances]
  * @returns {Verdict}
  */
 export declare const judge: (settings: Settings, windows: Window[], credits: {
     spend?: Spend;
     estimate: number;
-}) => Verdict;
+}, allowances?: Record<string, Allowance>[]) => Verdict;
 /**
  * What one conversation (the main one or a subagent) may do with its next model request.
  * @param {Stage} stage

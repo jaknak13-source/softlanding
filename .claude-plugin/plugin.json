@@ -1,7 +1,7 @@
 {
   "name": "softlanding",
   "displayName": "Softlanding",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Stops Claude Code before the usage limit: every session saves its work first, and no usage credits are spent by accident.",
   "author": {
     "name": "jaknak13-source",

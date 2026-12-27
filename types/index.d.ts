@@ -9,6 +9,10 @@ export type Light = {
   stopAt: number
   autoResume: boolean
   credits: number | null
+  weeklyStopAt: number | null
+  fiveHourStopAt: number | null
+  hasAllowance: boolean
+  hasOwnLimits: boolean
 }
 
 declare module 'claude-code' {
