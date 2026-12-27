@@ -84,7 +84,7 @@ The save and stop percentages apply to the credit amount too: with `credits 10`,
 and stopped at 9.50. When the budget is used up, the plan limits apply again.
 
 Outside Claude Code, `softlanding` stands for `node ~/.softlanding-src/cli/softlanding.js`. There
-`continue` lifts the save phase for all sessions until the reset, and `continue off` brings it back.
+`continue` lifts the save phase for all sessions until the next reset, at most a day, and `continue off` brings it back.
 `recheck` and `simulate` exist only in Claude Code.
 
 ## Common questions
@@ -144,7 +144,7 @@ node ~/.softlanding-src/cli/softlanding.js check mytool   # exit code 0 go, 10 s
 ```
 
 Add `"resetsAt":"2030-01-01T00:00:00Z"` if you know it. Without it a reading counts until you report the next
-one.
+one, for at most eight days.
 
 Gemini CLI and Cursor have no adapter yet, because their hooks do not report plan limits.
 
@@ -169,9 +169,10 @@ Gemini CLI and Cursor have no adapter yet, because their hooks do not report pla
 ## What it reads, writes and runs
 
 - Reads the usage numbers Claude Code gives its plugins, in the desktop app also the `get_usage` tool of
-  the app, and in Codex the end of the session's own log.
-- Writes to `~/.softlanding`: settings, usage percentages, and the last answer of a session that saved
-  its work. `install codex` adds one hook to `~/.codex/hooks.json` and keeps a backup beside it.
+  the app, in Codex the end of the session's own log, and in OpenCode the cost of each answer.
+- Writes to `~/.softlanding`: settings, usage percentages, cost estimates, how far a Codex session is with
+  saving, and the last answer of a session that saved its work. `install codex` adds one command to three
+  hook events in `~/.codex/hooks.json` and keeps the old file as `hooks.json.before-softlanding`.
 - Runs `ps` and ends the Codex command line process it belongs to, only as described under Codex.
 - Makes no network requests of its own.
 
@@ -200,7 +201,8 @@ claude plugin validate .
 ## Remove
 
 - Claude Code: `/plugin uninstall softlanding`
-- Codex: `node ~/.softlanding-src/cli/softlanding.js uninstall codex`
+- Codex: `node ~/.softlanding-src/cli/softlanding.js uninstall codex`, then delete
+  `~/.codex/hooks.json.before-softlanding`
 - OpenCode: delete `~/.config/opencode/plugin/softlanding.js`
 - Then delete `~/.softlanding` and `~/.softlanding-src`.
 

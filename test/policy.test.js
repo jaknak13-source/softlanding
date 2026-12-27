@@ -114,3 +114,9 @@ test('merge: a clearly newer reading counts even when its window ends sooner (an
   ]
   assert.equal(mergeWindows(readings, NOW)[0].percentUsed, 5)
 })
+
+test('merge: undated readings of two sessions keep the higher value although one is a little later', () => {
+  const undated = (age, percentUsed) => ({ updatedAt: NOW - age, windows: [{ kind: 'spend', percentUsed }] })
+  assert.equal(mergeWindows([undated(90_000, 96), undated(0, 94)], NOW)[0].percentUsed, 96)
+  assert.equal(mergeWindows([undated(400_000, 96), undated(0, 4)], NOW)[0].percentUsed, 4)
+})

@@ -17,19 +17,20 @@ export declare const openStore: (io: Io, root: string) => {
     look: (provider: string, model?: string, simulated?: import('./policy.js').Window) => Promise<{
         settings: {
             isOn: boolean;
+            saveAt: number;
             stopAt: number;
             autoResume: boolean;
             isRowHidden: boolean;
             dailyBudgetUsd: number | null;
             skipSaveUntil: Record<string, number>;
             credits: import("./policy.js").CreditBudget | null;
-            saveAt: number;
         };
         windows: import("./policy.js").Window[];
         credits: {
             spend: import("./policy.js").Spend | undefined;
             estimate: any;
         };
+        isSaveSkipped: boolean;
         verdict: import("./policy.js").Verdict;
     }>;
     loadSettings: () => Promise<import("./policy.js").Settings>;

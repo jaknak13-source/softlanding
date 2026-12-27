@@ -196,8 +196,9 @@ test('tidy removes only readings that no longer count', async () => {
   await store.report('claude', 'ended', at(2, new Date(Date.now() - 1000).toISOString()))
   await store.report('claude', 'running', at(2, new Date(Date.now() + 60_000).toISOString()))
   await store.report('claude', 'undated', at(2))
+  await store.report('claude', 'justnow', at(0, new Date(Date.now() - 1000).toISOString()))
   await store.tidy('claude')
-  assert.deepEqual(readdirSync(join(home, 'readings', 'claude')).sort(), ['running.json', 'undated.json'])
+  assert.deepEqual(readdirSync(join(home, 'readings', 'claude')).sort(), ['justnow.json', 'running.json', 'undated.json'])
 })
 
 test('one broken entry from another program does not switch the guard off', () => {
@@ -231,4 +232,30 @@ test('codex install writes through a linked config and keeps the first backup', 
   await editCodexHooks(join(home, 'hooks.json'), 'node softlanding codex-hook')
   assert.ok(lstatSync(join(home, 'hooks.json')).isSymbolicLink())
   assert.equal(readFileSync(join(home, 'real.json.before-softlanding'), 'utf8'), '{"hooks":{}}')
+})
+
+test('continue lasts until the first reset, for one harness, and leaves the save setting alone', async () => {
+  const home = fresh()
+  const store = openStore(nodeIo, home)
+  const inHours = hours => new Date(Date.now() + hours * 3_600_000).toISOString()
+  const windows = [{ kind: 'five_hour', percentUsed: 91, resetsAt: inHours(2) }, { kind: 'seven_day', percentUsed: 92, resetsAt: inHours(120) }]
+  await store.report('claude', 'a', { windows })
+  await store.report('mine', 'a', { windows: [{ kind: 'day', percentUsed: 50 }] })
+  assert.equal(cli(home, ['continue']).status, 0)
+  await store.report('mine', 'a', { windows: [{ kind: 'day', percentUsed: 91 }] })
+  const { settings, isSaveSkipped, verdict } = await store.look('claude')
+  assert.deepEqual([settings.saveAt, isSaveSkipped, verdict.stage], [90, true, 'ok'])
+  assert.ok(settings.skipSaveUntil.claude <= Date.parse(inHours(2)))
+  assert.equal((await store.look('mine')).verdict.stage, 'save')
+})
+
+test('codex: the refusal goes out even when nothing can be written', () => {
+  const home = fresh()
+  hook(home, 97, 'UserPromptSubmit')
+  writeFileSync(join(home, 'loops'), 'a file where a folder is needed')
+  assert.equal(hook(home, 97, 'PreToolUse', 't1', undefined, { stderr: /could not write/ }).hookSpecificOutput.permissionDecision, 'deny')
+})
+
+test('report explains input that is not JSON', () => {
+  for (const input of ['null', 'hi', '']) cli(fresh(), ['report', 'x'], input, { stderr: /^Expected/ })
 })

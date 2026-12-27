@@ -1,7 +1,7 @@
 export type Store = import('./store.js').Store;
 export declare const USAGE: string;
 /** @param {Awaited<ReturnType<Store['look']>>} seen */
-export declare const describe: ({ settings, windows, credits, verdict }: Awaited<ReturnType<Store['look']>>) => string;
+export declare const describe: ({ settings, windows, credits, isSaveSkipped, verdict }: Awaited<ReturnType<Store['look']>>) => string;
 /**
  * @param {Store} store
  * @param {string} provider

@@ -75,7 +75,6 @@ export const openStore = (io, root) => {
     const settings = {
       ...stored,
       credits: provider.startsWith('claude') && simulated === undefined ? stored.credits : null,
-      saveAt: (stored.skipSaveUntil[provider] ?? 0) > now ? stored.stopAt : stored.saveAt,
     }
     const windows = [...mergeWindows(readings, now), ...(simulated === undefined ? [] : [simulated])]
     const newest = readings
@@ -85,7 +84,9 @@ export const openStore = (io, root) => {
       spend: newest?.spend,
       estimate: estimates.reduce((sum, e) => sum + (Number.isFinite(e.usd) ? e.usd : 0), 0),
     }
-    return { settings, windows, credits, verdict: judge(settings, windowsFor(windows, model), credits) }
+    const isSaveSkipped = (stored.skipSaveUntil[provider] ?? 0) > now
+    const applied = isSaveSkipped ? { ...settings, saveAt: settings.stopAt } : settings
+    return { settings, windows, credits, isSaveSkipped, verdict: judge(applied, windowsFor(windows, model), credits) }
   }
 
   return {

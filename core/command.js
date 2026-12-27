@@ -14,12 +14,12 @@ export const USAGE = [
   'credits +5 | -5      change the budget, keep what is used',
   'budget <usd|off>     daily limit for harnesses without plan limits (OpenCode)',
   'resume on | off      go on by itself after the reset',
-  'continue [off]       skip the save phase until the reset, the hard stop stays',
+  'continue [off]       skip the save phase until the reset (at most a day)',
   'show | hide          the status row',
 ].join('\n')
 
 /** @param {Awaited<ReturnType<Store['look']>>} seen */
-export const describe = ({ settings, windows, credits, verdict }) => {
+export const describe = ({ settings, windows, credits, isSaveSkipped, verdict }) => {
   if (!settings.isOn) return 'Softlanding off'
   if (windows.length === 0) return 'Softlanding · no usage reported yet, not guarding'
   const usage = windows
@@ -34,7 +34,7 @@ export const describe = ({ settings, windows, credits, verdict }) => {
       ? 'stopped'
       : verdict.stage === 'save'
         ? 'saving work'
-        : settings.saveAt === settings.stopAt
+        : isSaveSkipped
           ? `save phase skipped, stops at ${settings.stopAt}%`
           : `saves at ${settings.saveAt}%, stops at ${settings.stopAt}%`
   return `Softlanding · ${usage}${budget} · ${plan}`
@@ -64,9 +64,11 @@ export const runCommand = async (store, provider, text) => {
       await store.saveSettings({ skipSaveUntil: { ...skipSaveUntil, [provider]: 0 } })
       return 'Sessions save their work before the limit again.'
     }
-    const { verdict } = await store.look(provider)
+    const { settings, windows, verdict } = await store.look(provider)
     if (verdict.stage !== 'save') return 'Not changed. No session is in the save phase.'
-    const until = Date.parse(verdict.resetsAt ?? '') || Date.now() + DAY_MS
+    // The first reset, so that a full week does not take the save phase from every 5-hour window.
+    const resets = windows.filter(w => w.percentUsed >= settings.saveAt).map(w => Date.parse(w.resetsAt ?? ''))
+    const until = Math.min(Date.now() + DAY_MS, ...resets.filter(reset => !Number.isNaN(reset)))
     await store.saveSettings({ skipSaveUntil: { ...skipSaveUntil, [provider]: until } })
     return 'Sessions go on until the hard stop.'
   }

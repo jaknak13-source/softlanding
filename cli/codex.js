@@ -81,6 +81,15 @@ const findCodex = async () => {
   return null
 }
 
+/** The verdict must reach Codex even where a file cannot be written. @param {Promise<void>} written */
+const attempt = async written => {
+  try {
+    await written
+  } catch (error) {
+    console.error(`Softlanding could not write its files: ${error}`)
+  }
+}
+
 /**
  * @param {any} event what Codex sends on stdin
  * @returns {Promise<object | null>} what Codex reads from stdout
@@ -90,14 +99,14 @@ export const answerCodex = async event => {
   const session = String(event.session_id).replace(/[^\w-]/g, '_')
   if (typeof event.transcript_path === 'string') {
     const reading = readingIn(await tail(event.transcript_path))
-    if (reading !== null) await store.report('codex', session, reading)
+    if (reading !== null) await attempt(store.report('codex', session, reading))
   }
   const { verdict } = await store.look('codex')
   // A subagent shares the session's id but saves and stops on its own.
   const agent = String(event.agent_id ?? 'main').replace(/[^\w-]/g, '_')
   const progressPath = `${root()}/loops/codex-${session}-${agent}.json`
   if (verdict.stage === 'ok') {
-    await nodeIo.remove(progressPath)
+    await attempt(nodeIo.remove(progressPath))
     return null
   }
   const progress = { denials: 0, deniedAt: 0, ...parse((await nodeIo.read(progressPath)) ?? 'null') }
@@ -112,7 +121,7 @@ export const answerCodex = async event => {
     const now = Date.now()
     const isNewAnswer = now - progress.deniedAt > SAME_ANSWER_MS
     const denials = verdict.stage === 'stop' && isNewAnswer ? progress.denials + 1 : progress.denials
-    await nodeIo.write(progressPath, JSON.stringify({ ...progress, denials, deniedAt: now }))
+    await attempt(nodeIo.write(progressPath, JSON.stringify({ ...progress, denials, deniedAt: now })))
     if (verdict.stage === 'stop' && denials >= DENIALS_BEFORE_KILL) {
       // Codex has no hook that ends a turn, and every refused call still costs a request.
       try {
@@ -135,7 +144,7 @@ export const answerCodex = async event => {
   const loop = answer === 'tell' ? { turnId, steps: 1 } : progress.loop
   if (loop === undefined) return null
   if (answer === 'go' && name === 'PreToolUse') loop.steps++
-  await nodeIo.write(progressPath, JSON.stringify({ ...progress, loop }))
+  await attempt(nodeIo.write(progressPath, JSON.stringify({ ...progress, loop })))
   if (answer !== 'tell') return null
   return { hookSpecificOutput: { hookEventName: name, additionalContext: saveNote(verdict) } }
 }

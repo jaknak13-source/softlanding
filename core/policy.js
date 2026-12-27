@@ -103,8 +103,9 @@ export const mergeWindows = (readings, now) => {
       if (reset <= now) continue
       const known = merged.get(window.kind)
       const isClearlyNewer = known === undefined || updatedAt - known.updatedAt > REPORT_LAG_MS
-      const isLaterWindow = known !== undefined && reset > known.reset + SAME_WINDOW_MS
-      const isSameWindow = known !== undefined && Math.abs(reset - known.reset) <= SAME_WINDOW_MS
+      const areUndated = [window, known?.window].every(w => Number.isNaN(Date.parse(w?.resetsAt ?? '')))
+      const isSameWindow = known !== undefined && (areUndated || Math.abs(reset - known.reset) <= SAME_WINDOW_MS)
+      const isLaterWindow = known !== undefined && !isSameWindow && reset > known.reset
       if (isClearlyNewer || isLaterWindow || (isSameWindow && window.percentUsed > known.window.percentUsed)) {
         merged.set(window.kind, { window, reset, updatedAt })
       }

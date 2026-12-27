@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { USAGE, describe, runCommand } from '../core/command.js'
 import { isWindow } from '../core/policy.js'
-import { openStore } from '../core/store.js'
+import { openStore, parse } from '../core/store.js'
 import { answerCodex, editCodexHooks, readStdin } from './codex.js'
 import { nodeIo, root } from './node-io.js'
 
@@ -67,7 +67,7 @@ if (command === 'codex-hook') {
   console.log(JSON.stringify(verdict))
   process.exitCode = { ok: 0, save: 10, stop: 20 }[verdict.stage]
 } else if (command === 'report') {
-  const { windows } = JSON.parse(await readStdin())
+  const windows = parse(await readStdin())?.windows
   const isDated = (/** @type {any} */ w) => w.resetsAt === undefined || !Number.isNaN(Date.parse(w.resetsAt ?? ''))
   if (!Array.isArray(windows) || !windows.every(w => isWindow(w) && isDated(w))) {
     fail('Expected {"windows":[{"kind":"…","percentUsed":42,"resetsAt":"2030-01-01T00:00:00Z"}]} on stdin; resetsAt may be left out.')

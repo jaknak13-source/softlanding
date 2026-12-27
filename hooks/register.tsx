@@ -191,10 +191,13 @@ export const register: Register = on => {
   // Every model request passes here, those of subagents, loops and background wakeups too.
   on('turn.step', async function* ($, e, next) {
     const { store, provider, session } = await open($)
-    model = e.model
-    const { verdict, settings, windows } = await store.look(provider, model, simulated)
-    lastVerdict = verdict
+    const { verdict, settings, windows } = await store.look(provider, e.model, simulated)
     const key = e.agentId ?? 'main'
+    // The row, the prompt and the reset follow the main conversation, whatever model a subagent uses.
+    if (key === 'main') {
+      model = e.model
+      lastVerdict = verdict
+    }
     const loop = loops.get(key)
     const isRecheck = isRechecking && key === 'main'
     if (isRecheck) isRechecking = false
@@ -231,7 +234,7 @@ export const register: Register = on => {
     const costUsd = (await $.session.usage()).cost?.usd ?? 0
     const added = costUsd - lastCostUsd
     lastCostUsd = costUsd
-    if (settings.credits !== null && added > 0 && isOver(windowsFor(windows, model))) {
+    if (settings.credits !== null && added > 0 && isOver(windowsFor(windows, e.model))) {
       await store.addEstimate(session, added)
     }
     return response
@@ -294,6 +297,10 @@ export const register: Register = on => {
       await goOn($)
       await refresh($)
       return { text: 'This session goes on until the hard stop.' }
+    }
+    if (words === 'continue off') {
+      loops.clear()
+      await update($, continued, () => false)
     }
     if (words === 'recheck') {
       isRechecking = true

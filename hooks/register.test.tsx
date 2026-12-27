@@ -30,11 +30,14 @@ const typed = (args: string) =>
 /** An engine beneath the mod: a file system in memory, and a model that counts its requests. */
 const engine = (on: any) => {
   const files = new Map<string, string>()
-  const seen = { requests: 0, prompts: 0, compactions: 0, notes: [] as any[], aborts: 0, costUsd: 0 }
+  const seen = { requests: 0, prompts: 0, compactions: 0, notes: [] as any[], aborts: 0, costUsd: 0, isDiskBroken: false }
   mock.env(on, { HOME: '/home' })
   const clock = mock.clock(on, { now: NOW })
   on('fs.exists', (_: any, e: any) => ({ value: [...files.keys()].some(f => f === e.path || f.startsWith(`${e.path}/`)) }))
-  on('fs.read', (_: any, e: any) => ({ value: files.get(e.path) ?? '' }))
+  on('fs.read', (_: any, e: any) => {
+    if (seen.isDiskBroken) throw new Error('disk')
+    return { value: files.get(e.path) ?? '' }
+  })
   on('fs.write', (_: any, e: any) => (files.set(e.path, e.text), { value: undefined }))
   on('fs.remove', (_: any, e: any) => (files.delete(e.path), { value: undefined }))
   on('fs.rename', (_: any, e: any) => {
@@ -236,4 +239,56 @@ test('simulate stops this session without a real limit, and ends', { timeoutMs: 
   await $.command.run(typed('simulate off'))
   await step($, 't-s2')
   expect(seen.requests).toBe(1)
+})
+
+test('recheck is not used up by a subagent', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(96)
+  await $.command.run(typed('recheck'))
+  await step($, 't-a1', 'agent-1')
+  expect(seen.requests).toBe(0)
+  await step($, 't-a2')
+  expect(seen.requests).toBe(1)
+})
+
+test('simulate stops although a credit budget is set, and books nothing on it', { timeoutMs: 60_000 }, async ($, on) => {
+  const { files, seen, use, settings } = engine(on)
+  settings({ credits: { amount: 10, spentAtStart: null, setAt: NOW } })
+  use(10)
+  await $.command.run(typed('simulate 100'))
+  await step($, 't-b1')
+  expect(seen.requests).toBe(0)
+  await $.command.run(typed('recheck'))
+  await step($, 't-b2')
+  expect(seen.requests).toBe(1)
+  expect([...files.keys()].some(f => f.includes('/credits/'))).toBe(false)
+})
+
+test('continue off brings the save phase back', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(91)
+  await $.command.run(typed('continue'))
+  await step($, 't-o1')
+  expect(seen.notes.length).toBe(0)
+  await $.command.run(typed('continue off'))
+  await step($, 't-o2')
+  expect(seen.notes.length).toBe(1)
+})
+
+test('a broken disk: a stopped session stays stopped, any other goes on', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(10)
+  await step($, 't-x1')
+  seen.isDiskBroken = true
+  await step($, 't-x2')
+  expect(seen.requests).toBe(2)
+
+  seen.isDiskBroken = false
+  use(96)
+  await step($, 't-x3')
+  seen.isDiskBroken = true
+  await step($, 't-x4')
+  await $.prompt.submit({ text: 'hello' } as never)
+  await $.session.compact({ trigger: 'manual', messages: [] } as never)
+  expect([seen.requests, seen.prompts, seen.compactions]).toEqual([2, 0, 0])
 })
