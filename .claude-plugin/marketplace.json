@@ -1,0 +1,14 @@
+{
+  "name": "softlanding",
+  "description": "Stops Claude Code before the usage limit: every session saves its work first, and no usage credits are spent by accident.",
+  "owner": {
+    "name": "jaknak13-source"
+  },
+  "plugins": [
+    {
+      "name": "softlanding",
+      "source": "./",
+      "description": "Stops Claude Code before the usage limit: every session saves its work first, and no usage credits are spent by accident."
+    }
+  ]
+}

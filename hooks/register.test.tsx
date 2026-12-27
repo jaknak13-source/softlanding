@@ -1,0 +1,239 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const NOW = Date.parse('2030-01-01T00:00:00Z')
+const LATER = '2030-01-01T03:00:00Z'
+const ROOT = '/home/.softlanding'
+
+const ROW = {
+  plugin: 'softlanding',
+  component: 'AbovePrompt',
+  surface: 'desktop',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 4,
+    bodyColumns: 100,
+    scroll: { offset: 0, bodyRows: 4 },
+    view: {},
+  },
+} as const
+
+const typed = (args: string) =>
+  ({
+    command: 'softlanding',
+    args,
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 100 },
+  }) as const
+
+/** An engine beneath the mod: a file system in memory, and a model that counts its requests. */
+const engine = (on: any) => {
+  const files = new Map<string, string>()
+  const seen = { requests: 0, prompts: 0, compactions: 0, notes: [] as any[], aborts: 0, costUsd: 0 }
+  mock.env(on, { HOME: '/home' })
+  const clock = mock.clock(on, { now: NOW })
+  on('fs.exists', (_: any, e: any) => ({ value: [...files.keys()].some(f => f === e.path || f.startsWith(`${e.path}/`)) }))
+  on('fs.read', (_: any, e: any) => ({ value: files.get(e.path) ?? '' }))
+  on('fs.write', (_: any, e: any) => (files.set(e.path, e.text), { value: undefined }))
+  on('fs.remove', (_: any, e: any) => (files.delete(e.path), { value: undefined }))
+  on('fs.rename', (_: any, e: any) => {
+    files.set(e.to, files.get(e.from) ?? '')
+    files.delete(e.from)
+    return { value: undefined }
+  })
+  on('fs.list', (_: any, e: any) => ({
+    value: [...files.keys()]
+      .filter(f => f.startsWith(`${e.path}/`))
+      .map(f => ({ name: f.slice(e.path.length + 1), kind: 'file', size: 1 })),
+  }))
+  on('session.id', () => ({ value: 'abc' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: seen.costUsd } } }))
+  on('session.append', (_: any, e: any, next: any) => (seen.notes.push(e), next(e)))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'disabled' } }))
+  on('turn.abort', () => (seen.aborts++, { value: undefined }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  on('prompt.submit', (_: any, e: any) => (seen.prompts++, { text: e.text }))
+  on('session.compact', () => (seen.compactions++, { messages: [] }))
+  on('tool.call', () => ({ result: 'ran' }))
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: undefined }))
+  on('turn.step', async function* (_: any, e: any) {
+    seen.requests++
+    seen.costUsd += 1
+    yield { kind: 'text', index: 0, text: 'hi' }
+    return { turnId: e.turnId, index: e.index, answer: 'hi', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  const use = (percentUsed: number, resetsAt = LATER) =>
+    files.set(
+      `${ROOT}/readings/claude/x.json`,
+      JSON.stringify({ updatedAt: NOW, windows: [{ kind: 'five_hour', percentUsed, resetsAt }] }),
+    )
+  const settings = (value: object) => files.set(`${ROOT}/settings.json`, JSON.stringify(value))
+  return { clock, files, seen, use, settings }
+}
+
+const step = async ($: any, turnId: string, agentId?: string) => {
+  const stream = $.turn.step({ turnId, index: 0, model: 'm', messageCount: 1, ...(agentId === undefined ? {} : { agentId }) })
+  let text = ''
+  for await (const chunk of stream) if (chunk.kind === 'text') text += chunk.text
+  return text
+}
+
+test('below the limits every request goes through untouched', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(89)
+  expect(await step($, 't1')).toBe('hi')
+  expect([seen.requests, seen.notes.length]).toEqual([1, 0])
+})
+
+test('at the stop limit no request is sent, for the main conversation and for subagents', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(95)
+  expect(await step($, 't-stop')).toMatch(/Softlanding stopped this session: 5-hour limit at 95%/)
+  expect(await step($, 't-stop-a', 'agent-1')).toMatch(/No request was sent/)
+  expect(seen.requests).toBe(0)
+})
+
+test('a stopped turn that is sent round again and again is ended', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(95)
+  for (let i = 0; i < 3; i++) await step($, 't-loop')
+  expect([seen.requests, seen.aborts]).toEqual([0, 1])
+})
+
+test('save phase: one note, bounded saving, handoff on disk, then stopped until the person goes on', { timeoutMs: 60_000 }, async ($, on) => {
+  const { files, seen, use } = engine(on)
+  use(91)
+  await step($, 't-save')
+  await step($, 't-save')
+  expect(seen.notes.length).toBe(1)
+  expect(seen.notes[0].message.content[0].text).toMatch(/save it now/)
+
+  await step($, 't-sub', 'agent-2')
+  expect(seen.notes[1].agentId).toBe('agent-2')
+
+  const agent = await $.tool.call({ tool: 'Agent', prompt: 'x', description: 'x' } as never)
+  expect(JSON.stringify(agent)).toMatch(/Save your work/)
+
+  await $.turn.complete({ turnId: 't-save', answer: 'Next step: run tests', reason: 'answer', durationMs: 1, isAborted: false } as never)
+  expect(files.get(`${ROOT}/saved/abc.md`)).toBe('Next step: run tests\n')
+
+  const before = seen.requests
+  expect(await step($, 't-after')).toMatch(/Softlanding stopped/)
+  expect(JSON.stringify(await $.prompt.submit({ text: 'more' } as never))).toMatch(/Work is saved/)
+  expect(seen.requests).toBe(before)
+
+  await $.command.run(typed('continue'))
+  expect(await step($, 't-more')).toBe('hi')
+  use(95)
+  expect(await step($, 't-more')).toMatch(/Softlanding stopped/)
+})
+
+test('a credit budget allows work past the limit and stops when it is used', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use, settings } = engine(on)
+  settings({ credits: { amount: 4, spentAtStart: null, setAt: NOW } })
+  use(100)
+  const answers = []
+  for (let i = 0; i < 8; i++) answers.push(await step($, `t-credit-${i}`))
+  expect(answers[0]).toBe('hi')
+  expect(answers[7]).toMatch(/credit budget/)
+  // 1 a request: stopped at 95% of 4, so after the fourth.
+  expect(seen.requests).toBe(4)
+})
+
+test('guard off: nothing is refused', { timeoutMs: 60_000 }, async ($, on) => {
+  const { use, settings } = engine(on)
+  settings({ isOn: false })
+  use(100)
+  expect(await step($, 't-off')).toBe('hi')
+})
+
+test('× hides the row, the guard keeps stopping, and the row returns when it acts', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(10)
+  await $.command.run(typed('show'))
+  const ui = await $.ui.mount(ROW)
+  expect(await ui.find({ type: 'Text', text: /5-hour 10%/ })).toBeDefined()
+  await ui.press({ key: 'hide' })
+  expect(await ui.find({ type: 'Text', text: /Softlanding/ })).toBeUndefined()
+  use(96)
+  expect(await step($, 't-hidden')).toMatch(/stopped/)
+  expect(seen.requests).toBe(0)
+  await $.command.run(typed('status'))
+  expect(await ui.find({ type: 'Text', text: /stopped/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('at the stop limit a compaction sends nothing either', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(96)
+  const answer = await $.session.compact({ trigger: 'manual', messages: [] } as never)
+  expect(JSON.stringify(answer)).toMatch(/Softlanding stopped/)
+  expect(seen.compactions).toBe(0)
+})
+
+test('resume: a switch in another session starts no work, a real reset does', { timeoutMs: 60_000 }, async ($, on) => {
+  const { clock, seen, use, settings } = engine(on)
+  settings({ autoResume: true })
+  use(96)
+  await $.command.run(typed('status'))
+  await step($, 't-r1')
+  await $.command.run(typed('off'))
+  await clock.advance(1000)
+  expect(seen.prompts).toBe(0)
+
+  await $.command.run(typed('on'))
+  await step($, 't-r2')
+  await clock.advance(3 * 3_600_000 + 1000)
+  await $.command.run(typed('status'))
+  await clock.advance(1000)
+  expect(seen.prompts).toBe(1)
+})
+
+test('the numbers Claude Code measures reach the guard', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen } = engine(on)
+  const measure = (percentUsed: number, changed: string[]) =>
+    $.session.measure({ context: {}, rateLimits: [{ kind: 'five_hour', percentUsed, resetsAt: LATER }], changed } as never)
+  await measure(96, ['context'])
+  await step($, 't-m1')
+  expect(seen.requests).toBe(1)
+  await measure(96, ['rateLimits'])
+  await step($, 't-m2')
+  expect(seen.requests).toBe(1)
+})
+
+test('the numbers of the desktop app reach the guard', { timeoutMs: 60_000 }, async ($, on) => {
+  const { clock, seen } = engine(on)
+  on('tool.list', () => ({ value: [{ name: 'mcp__ccd_session_mgmt__get_usage', description: '', mcp: true } as never] }))
+  const windows = [{ label: 'Weekly · all models', percentUsed: 96, resetsAt: LATER }]
+  on('mcp.call', () => ({ value: { content: [{ type: 'text', text: JSON.stringify({ plan: { status: 'ok', windows } }) }] } as never }))
+  await $.session.start({ source: 'startup', cwd: '/work' } as never)
+  await clock.advance(1000)
+  await step($, 't-d1')
+  expect(seen.requests).toBe(0)
+  expect((await $.command.run(typed('status'))).text).toMatch(/weekly 96%/)
+})
+
+test('recheck lets exactly one request pass a stop', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(96)
+  await $.command.run(typed('recheck'))
+  await $.prompt.submit({ text: 'hello' } as never)
+  await step($, 't-c1')
+  await step($, 't-c1')
+  expect([seen.prompts, seen.requests]).toEqual([1, 1])
+})
+
+test('simulate stops this session without a real limit, and ends', { timeoutMs: 60_000 }, async ($, on) => {
+  const { seen, use } = engine(on)
+  use(10)
+  await $.command.run(typed('simulate 96'))
+  await step($, 't-s1')
+  expect(seen.requests).toBe(0)
+  await $.command.run(typed('simulate off'))
+  await step($, 't-s2')
+  expect(seen.requests).toBe(1)
+})

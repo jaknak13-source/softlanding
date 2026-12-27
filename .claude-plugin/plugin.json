@@ -1,0 +1,27 @@
+{
+  "name": "softlanding",
+  "displayName": "Softlanding",
+  "version": "0.1.0",
+  "description": "Stops Claude Code before the usage limit: every session saves its work first, and no usage credits are spent by accident.",
+  "author": {
+    "name": "jaknak13-source",
+    "url": "https://github.com/jaknak13-source"
+  },
+  "repository": "https://github.com/jaknak13-source/softlanding",
+  "license": "MIT",
+  "keywords": [
+    "usage-limit",
+    "rate-limit",
+    "weekly-limit",
+    "usage-credits",
+    "budget",
+    "guard",
+    "handoff",
+    "subagents"
+  ],
+  "types": "./types/index.d.ts",
+  "homepage": "https://github.com/jaknak13-source/softlanding",
+  "engines": {
+    "claude-code": ">=2.1.354"
+  }
+}

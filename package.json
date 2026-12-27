@@ -1,0 +1,50 @@
+{
+  "name": "softlanding",
+  "version": "0.1.0",
+  "description": "Stops Claude Code, Codex and OpenCode before the usage limit: sessions save their work first, and no usage credits are spent by accident.",
+  "type": "module",
+  "license": "MIT",
+  "author": "jaknak13-source",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jaknak13-source/softlanding.git"
+  },
+  "keywords": [
+    "claude-code",
+    "claude-code-plugin",
+    "claude",
+    "codex",
+    "codex-cli",
+    "opencode",
+    "opencode-plugin",
+    "usage-limit",
+    "rate-limit",
+    "usage-credits",
+    "budget",
+    "coding-agent",
+    "ai-agents",
+    "handoff"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "softlanding": "cli/softlanding.js"
+  },
+  "exports": {
+    ".": "./opencode/plugin.js"
+  },
+  "files": [
+    "cli",
+    "core",
+    "opencode",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "types": "rm -f core/*.d.ts && tsc -p . --noEmit false --declaration --emitDeclarationOnly && rm -f cli/*.d.ts opencode/*.d.ts"
+  },
+  "homepage": "https://github.com/jaknak13-source/softlanding#readme",
+  "bugs": "https://github.com/jaknak13-source/softlanding/issues"
+}
